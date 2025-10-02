@@ -1,0 +1,38 @@
+{
+  "name": "langchain-autonomous-navigator",
+  "version": "1.0.0",
+  "description": "Autonomous web navigation agent using LangChain",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "example:realestate": "tsx examples/real-estate.ts",
+    "lint": "eslint src/",
+    "test": "echo \"No tests yet\""
+  },
+  "keywords": ["langchain", "web-scraping", "automation", "ai-agent"],
+  "author": "",
+  "license": "ISC",
+  "packageManager": "pnpm@10.7.1",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.32.1",
+    "@langchain/anthropic": "^0.3.14",
+    "@langchain/community": "^0.3.56",
+    "@langchain/core": "^0.3.77",
+    "cheerio": "^1.0.0",
+    "dotenv": "^17.2.3",
+    "langchain": "^0.3.35",
+    "playwright": "^1.55.1",
+    "tsx": "^4.20.6",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.6.0",
+    "@typescript-eslint/eslint-plugin": "^8.45.0",
+    "@typescript-eslint/parser": "^8.45.0",
+    "eslint": "^9.36.0",
+    "typescript": "^5.9.2"
+  }
+}

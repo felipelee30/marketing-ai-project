@@ -9,6 +9,8 @@ export interface ScraperConfig {
   maxContentLength?: number;
   outputDir?: string;
   outputFormat?: 'json' | 'csv' | 'md';
+  enableContactEnrichment?: boolean;
+  webSearchMaxUses?: number;
 }
 
 export interface NavigationTarget {
@@ -19,8 +21,12 @@ export interface NavigationTarget {
 }
 
 export interface ContactInfo {
-  type: 'Phone' | 'Email' | 'WhatsApp' | 'Website' | 'Contact Form';
+  name?: string;
+  role?: string;
+  type: 'Phone' | 'Email' | 'WhatsApp' | 'Website' | 'Contact Form' | 'LinkedIn' | 'Social Media';
   value: string;
+  certainty: 'low' | 'medium' | 'high';
+  source?: string;
 }
 
 export interface RealEstateDevelopment {

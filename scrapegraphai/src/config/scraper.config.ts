@@ -41,6 +41,8 @@ export const defaultConfig: ScraperConfig = {
   maxContentLength: parseInt(process.env.MAX_CONTENT_LENGTH || '15000'),
   outputDir: process.env.OUTPUT_DIR || './output',
   outputFormat: (process.env.OUTPUT_FORMAT as 'json' | 'csv' | 'md') || 'json',
+  enableContactEnrichment: process.env.ENABLE_CONTACT_ENRICHMENT !== 'false',
+  webSearchMaxUses: parseInt(process.env.WEB_SEARCH_MAX_USES || '1'),
 };
 
 export const navigationPrompts = {

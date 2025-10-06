@@ -5,6 +5,7 @@ export class AIService {
   private provider: "anthropic" | "openai";
   private apiKey: string;
   private model: string;
+  private webSearchMaxUses: number;
 
   constructor(config: ScraperConfig) {
     this.provider = config.provider || "anthropic";
@@ -14,6 +15,7 @@ export class AIService {
       (this.provider === "anthropic"
         ? "claude-3-5-haiku-20241022"
         : "gpt-4o-mini");
+    this.webSearchMaxUses = config.webSearchMaxUses || 3;
 
     if (!this.apiKey) {
       throw new Error(
@@ -164,6 +166,145 @@ export class AIService {
         parseError
       });
       throw new Error(`JSON parsing failed: ${parseError.message}\nRaw response: ${textContent.slice(0, 200)}`);
+    }
+  }
+
+  async searchForContacts(development: any): Promise<any> {
+    if (this.provider !== "anthropic") {
+      logger.warn(
+        "Web search is only available with Anthropic provider. Falling back to inference."
+      );
+      return null
+    }
+
+    try {
+      logger.info(
+        `Searching web for contacts: ${development.projectName}`
+      );
+
+      const prompt = `Search the web and find REAL contact information for: "${development.projectName}" ${development.developer ? `by ${development.developer}` : ''} ${development.location ? `in ${development.location}` : ''}
+
+VALID CONTACT TYPES ONLY:
+- Email: actual email address (user@company.com)
+- Phone: actual phone number with area code
+- LinkedIn: FULL URL only (https://linkedin.com/in/... or https://linkedin.com/company/...)
+- Website: FULL URL only (https://...)
+- WhatsApp: phone number with country code
+- Contact Form: URL to contact form
+- Social Media: URL to social media profile
+
+RULES:
+1. Search for the project's contact page, developer website, LinkedIn profiles
+2. ONLY return contacts with REAL data found in search results
+3. LinkedIn MUST be a full URL, not a name
+4. Email MUST be a valid email format
+5. If you find NOTHING real, return: {"contacts": []}
+6. NO placeholder text ("Not specified", "Unknown", etc.)
+
+Return ONLY JSON (no explanation):
+{"contacts": [{"type": "Email|Phone|LinkedIn|Website|WhatsApp|Contact Form|Social Media", "value": "actual contact detail", "certainty": "low|medium|high", "source": "url where found"}]}`;
+
+      const response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": this.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: this.model,
+          max_tokens: 1024,
+          system: "You must return ONLY valid JSON. No explanatory text before or after the JSON object.",
+          messages: [
+            {
+              role: "user",
+              content: prompt,
+            },
+          ],
+          tools: [
+            {
+              type: "web_search_20250305",
+              name: "web_search",
+              max_uses: this.webSearchMaxUses,
+            },
+          ],
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        const error = new Error(
+          `Anthropic API error: ${response.statusText} - ${errorText}`
+        );
+        // Preserve original error text for retry detection
+        logger.error("API request failed:", error.message);
+        throw error;
+      }
+
+      const data = await response.json();
+      logger.debug("Web search response received:", {
+        stopReason: data.stop_reason,
+        contentBlocks: data.content?.length,
+      });
+
+      // Extract the final text response (after tool uses)
+      let finalText = "";
+      for (const block of data.content) {
+        if (block.type === "text") {
+          finalText += block.text + "\n";
+        }
+      }
+
+      if (!finalText) {
+        logger.warn("No text content in web search response");
+        return { contacts: [] };
+      }
+
+      logger.debug("Extracted text from response:", {
+        textLength: finalText.length,
+        preview: finalText.slice(0, 200),
+      });
+
+      // Try to extract and parse JSON
+      try {
+        const cleanedJSON = this.extractJSON(finalText);
+        logger.debug("Cleaned JSON:", {
+          length: cleanedJSON.length,
+          preview: cleanedJSON.slice(0, 200),
+        });
+
+        const result = JSON.parse(cleanedJSON);
+        logger.info(
+          `✓ Web search complete. Found ${result.contacts?.length || 0} contact(s)`
+        );
+
+        return result;
+      } catch (parseError) {
+        logger.error("Failed to parse JSON from web search response:", {
+          error: parseError.message,
+          fullText: finalText,
+          cleanedAttempt: this.extractJSON(finalText).slice(0, 500),
+        });
+
+        // Try to find JSON object in the text
+        const jsonMatch = finalText.match(/\{[\s\S]*"contacts"[\s\S]*\}/);
+        if (jsonMatch) {
+          try {
+            const result = JSON.parse(jsonMatch[0]);
+            logger.info(
+              `✓ Recovered JSON from text. Found ${result.contacts?.length || 0} contact(s)`
+            );
+            return result;
+          } catch (e) {
+            logger.error("Failed to parse recovered JSON:", e);
+          }
+        }
+
+        return { contacts: [] };
+      }
+    } catch (error) {
+      logger.error("Failed to search for contacts:", error);
+      return { contacts: [] };
     }
   }
 

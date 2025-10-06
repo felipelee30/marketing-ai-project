@@ -3,11 +3,13 @@ import { logger } from "../utils/logger";
 import { navigationPrompts } from "../config/scraper.config";
 import { AIService } from "../services/ai.service";
 import { NavigationService } from "../services/navigation.service";
+import { EnrichmentService } from "../services/enrichment.service";
 
 export class Scraper {
   private config: ScraperConfig;
   private aiService: AIService;
   private navigationService: NavigationService;
+  private enrichmentService: EnrichmentService;
   private visitedUrls: Set<string>;
   private urlQueue: string[];
   private allDevelopments: RealEstateDevelopment[];
@@ -16,6 +18,7 @@ export class Scraper {
     this.config = config;
     this.aiService = new AIService(config);
     this.navigationService = new NavigationService(this.aiService);
+    this.enrichmentService = new EnrichmentService(this.aiService);
     this.visitedUrls = new Set();
     this.urlQueue = [];
     this.allDevelopments = [];
@@ -99,18 +102,30 @@ export class Scraper {
       `Scraping complete. Total developments found: ${this.allDevelopments.length}`,
     );
 
+    // Enrich contacts if enabled
+    let finalDevelopments = this.allDevelopments;
+    if (this.config.enableContactEnrichment !== false) {
+      logger.info("Starting contact enrichment...");
+      finalDevelopments = await this.enrichmentService.enrichAllDevelopments(
+        this.allDevelopments
+      );
+    } else {
+      logger.info("Contact enrichment disabled");
+    }
+
     return {
       url,
       title: `Real Estate Developments: ${query}`,
-      content: this.allDevelopments,
-      developments: this.allDevelopments,
+      content: finalDevelopments,
+      developments: finalDevelopments,
       timestamp: new Date(),
       metadata: {
         query,
         pagesVisited: this.visitedUrls.size,
-        totalDevelopments: this.allDevelopments.length,
+        totalDevelopments: finalDevelopments.length,
         provider: this.config.provider,
         model: this.config.model,
+        contactEnrichmentEnabled: this.config.enableContactEnrichment !== false,
       },
     };
   }

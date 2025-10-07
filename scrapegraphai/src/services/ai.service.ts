@@ -179,30 +179,59 @@ export class AIService {
 
     try {
       logger.info(
-        `Searching web for contacts: ${development.projectName}`
+        `Searching web for company info: ${development.projectName}`
       );
 
-      const prompt = `Search the web and find REAL contact information for: "${development.projectName}" ${development.developer ? `by ${development.developer}` : ''} ${development.location ? `in ${development.location}` : ''}
+      const prompt = `Search the web and find company information for: "${development.projectName}" ${development.developer && development.developer !== 'Unknown' ? `by ${development.developer}` : ''} ${development.location ? `in ${development.location}` : ''}
 
-VALID CONTACT TYPES ONLY:
-- Email: actual email address (user@company.com)
-- Phone: actual phone number with area code
-- LinkedIn: FULL URL only (https://linkedin.com/in/... or https://linkedin.com/company/...)
-- Website: FULL URL only (https://...)
-- WhatsApp: phone number with country code
-- Contact Form: URL to contact form
-- Social Media: URL to social media profile
+YOUR GOAL: Find the company's official information to enable contact lookup.
+
+FIND:
+1. **Company website domain** (e.g., "acmecorp.com" - JUST the domain, no https://)
+2. **Official company name** (especially if developer is "Unknown")
+3. **Key people** with their full names and roles (e.g., Sales Director, Project Manager, CEO)
+4. **LinkedIn company URL** (full URL)
+5. **Any direct contact info found** (phones, emails, social media)
+
+SEARCH STRATEGY:
+- Search for the project website or developer website
+- Look for "About" pages, "Contact" pages, "Team" pages
+- Search LinkedIn for the company and key employees
+- Search news articles about the project
 
 RULES:
-1. Search for the project's contact page, developer website, LinkedIn profiles
-2. ONLY return contacts with REAL data found in search results
-3. LinkedIn MUST be a full URL, not a name
-4. Email MUST be a valid email format
-5. If you find NOTHING real, return: {"contacts": []}
-6. NO placeholder text ("Not specified", "Unknown", etc.)
+1. Domain MUST be just the domain name (e.g., "example.com" not "https://example.com")
+2. For keyPeople, get FULL first and last names if possible
+3. If developer is "Unknown", try to find the actual company name
+4. NO placeholder text ("Not specified", "Unknown", etc.)
+5. If you find NOTHING, return empty arrays/null values
+6. For Website contacts, include the FULL URL with https://
 
-Return ONLY JSON (no explanation):
-{"contacts": [{"type": "Email|Phone|LinkedIn|Website|WhatsApp|Contact Form|Social Media", "value": "actual contact detail", "certainty": "low|medium|high", "source": "url where found"}]}`;
+CRITICAL: Return ONLY the JSON object. NO explanatory text before or after. Start with { and end with }.
+
+{
+  "domain": "company-domain.com or null",
+  "companyName": "Official Company Name or null",
+  "keyPeople": [
+    {
+      "firstName": "John",
+      "lastName": "Smith",
+      "role": "Sales Director",
+      "linkedInUrl": "https://linkedin.com/in/john-smith or null"
+    }
+  ],
+  "linkedInCompanyUrl": "https://linkedin.com/company/... or null",
+  "directContacts": [
+    {
+      "type": "Email|Phone|Website|LinkedIn|WhatsApp|Contact Form|Social Media",
+      "value": "actual value (for Website type, use full URL with https://)",
+      "name": "person name if known",
+      "role": "person role if known",
+      "certainty": "low|medium|high",
+      "source": "url where found"
+    }
+  ]
+}`;
 
       const response = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -213,7 +242,7 @@ Return ONLY JSON (no explanation):
         },
         body: JSON.stringify({
           model: this.model,
-          max_tokens: 1024,
+          max_tokens: 2048,
           system: "You must return ONLY valid JSON. No explanatory text before or after the JSON object.",
           messages: [
             {
@@ -257,7 +286,7 @@ Return ONLY JSON (no explanation):
 
       if (!finalText) {
         logger.warn("No text content in web search response");
-        return { contacts: [] };
+        return { domain: null, companyName: null, keyPeople: [], linkedInCompanyUrl: null, directContacts: [] };
       }
 
       logger.debug("Extracted text from response:", {
@@ -275,7 +304,7 @@ Return ONLY JSON (no explanation):
 
         const result = JSON.parse(cleanedJSON);
         logger.info(
-          `✓ Web search complete. Found ${result.contacts?.length || 0} contact(s)`
+          `✓ AI research complete. Domain: ${result.domain || 'none'}, People: ${result.keyPeople?.length || 0}, Direct contacts: ${result.directContacts?.length || 0}`
         );
 
         return result;
@@ -287,12 +316,12 @@ Return ONLY JSON (no explanation):
         });
 
         // Try to find JSON object in the text
-        const jsonMatch = finalText.match(/\{[\s\S]*"contacts"[\s\S]*\}/);
+        const jsonMatch = finalText.match(/\{[\s\S]*"domain"[\s\S]*\}/);
         if (jsonMatch) {
           try {
             const result = JSON.parse(jsonMatch[0]);
             logger.info(
-              `✓ Recovered JSON from text. Found ${result.contacts?.length || 0} contact(s)`
+              `✓ Recovered JSON from text. Domain: ${result.domain || 'none'}`
             );
             return result;
           } catch (e) {
@@ -300,11 +329,11 @@ Return ONLY JSON (no explanation):
           }
         }
 
-        return { contacts: [] };
+        return { domain: null, companyName: null, keyPeople: [], linkedInCompanyUrl: null, directContacts: [] };
       }
     } catch (error) {
       logger.error("Failed to search for contacts:", error);
-      return { contacts: [] };
+      return { domain: null, companyName: null, keyPeople: [], linkedInCompanyUrl: null, directContacts: [] };
     }
   }
 

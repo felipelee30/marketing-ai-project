@@ -18,7 +18,7 @@ export class Scraper {
     this.config = config;
     this.aiService = new AIService(config);
     this.navigationService = new NavigationService(this.aiService);
-    this.enrichmentService = new EnrichmentService(this.aiService);
+    this.enrichmentService = new EnrichmentService(this.aiService, config.hunterApiKey);
     this.visitedUrls = new Set();
     this.urlQueue = [];
     this.allDevelopments = [];

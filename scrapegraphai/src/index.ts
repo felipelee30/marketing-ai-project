@@ -25,6 +25,16 @@ async function main() {
         query:
           "Find new real estate launches, developments, and construction projects",
       },
+      {
+        url: "https://www.costar.com/",
+        query:
+          "Find new real estate launches, developments, and construction projects",
+      },
+      {
+        url: "https://propmodo.com/",
+        query:
+          "Find new real estate launches, developments, and construction projects",
+      },
     ];
 
     logger.info("Running scraping targets...");

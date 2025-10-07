@@ -11,6 +11,7 @@ export interface ScraperConfig {
   outputFormat?: 'json' | 'csv' | 'md';
   enableContactEnrichment?: boolean;
   webSearchMaxUses?: number;
+  hunterApiKey?: string;
 }
 
 export interface NavigationTarget {

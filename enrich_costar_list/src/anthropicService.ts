@@ -32,7 +32,7 @@ export async function findKeyPeople(
 
       const prompt = `Search the web to find contact information for the real estate company: "${companyName}"
 
-YOUR GOAL: Find up to 10 senior decision-makers in marketing, sales, property management, or business development roles at this company.
+YOUR GOAL: Find up to 5 senior decision-makers in marketing, sales, property management, or business development roles at this company.
 
 SEARCH STRATEGY:
 1. Search for the company's official website
@@ -52,9 +52,11 @@ TARGET ROLES (PRIORITY ORDER):
 8. Sales Director
 9. Head of Sales
 10. Head of Business Development
-11. Founder / CEO
+11. Designated Broker
+12. Director of Development
+13. Founder / CEO
 
-IMPORTANT: Prioritize finding people with these titles, or similar. Look for senior leadership and decision-makers.
+IMPORTANT: Prioritize finding people with these titles, or very similar.
 
 IMPORTANT RULES:
 - ALWAYS return at least 1 person if you find ANY information
@@ -71,7 +73,7 @@ CRITICAL: Return ONLY valid JSON. NO explanatory text before or after. Start wit
       "fullName": "First Last",
       "role": "Specific Job Title",
       "email": "email@company.com or null",
-      "phone": "+1-234-567-8900 or null",
+      "phone": "+1-234-567-8900 (MOBILE/CELL preferred) or null",
       "linkedinUrl": "https://linkedin.com/in/username or null"
     }
   ]
@@ -79,10 +81,17 @@ CRITICAL: Return ONLY valid JSON. NO explanatory text before or after. Start wit
 
 IMPORTANT FOR CONTACT INFO:
 - Search for email addresses on company websites, team pages, contact pages
-- Look for phone numbers (mobile, work, direct line)
 - Find LinkedIn profile URLs (use exact profile URL, not company page)
 - If you cannot find email/phone/linkedin, return null for that field
 - Do NOT guess or fabricate contact information
+
+CRITICAL - PHONE NUMBER REQUIREMENTS:
+- PRIORITIZE MOBILE/CELL phone numbers over office numbers
+- Look for direct lines, personal numbers, or cell phones
+- AVOID main office switchboard numbers or reception desk phones
+- Search LinkedIn profiles, personal websites, or contact pages for mobile numbers
+- If you only find an office main line, it's better than nothing, but mobile is strongly preferred
+- Ideal sources: LinkedIn "Contact Info", personal business cards, direct contact pages
 
 If after searching you find absolutely nothing, return: {"people": []}`;
 
@@ -126,13 +135,16 @@ If after searching you find absolutely nothing, return: {"people": []}`;
         console.log(`    Found ${parsed.people.length} potential contact(s)`);
 
         // Debug: Show what Claude found for each person
-        const debugMode = process.env.DEBUG_MODE === 'true';
+        const debugMode = process.env.DEBUG_MODE === "true";
         if (debugMode) {
           parsed.people.forEach((person, index) => {
-            console.log(`      [${index + 1}] ${person.fullName} (${person.role})`);
+            console.log(
+              `      [${index + 1}] ${person.fullName} (${person.role})`,
+            );
             if (person.email) console.log(`          Email: ${person.email} ✓`);
             if (person.phone) console.log(`          Phone: ${person.phone} ✓`);
-            if (person.linkedinUrl) console.log(`          LinkedIn: ${person.linkedinUrl} ✓`);
+            if (person.linkedinUrl)
+              console.log(`          LinkedIn: ${person.linkedinUrl} ✓`);
             if (!person.email && !person.phone && !person.linkedinUrl) {
               console.log(`          No contact info found by Claude`);
             }
@@ -148,7 +160,8 @@ If after searching you find absolutely nothing, return: {"people": []}`;
       lastError = error;
 
       // Check if this is a rate limit error
-      const isRateLimitError = error.status === 429 || error.error?.error?.type === 'rate_limit_error';
+      const isRateLimitError =
+        error.status === 429 || error.error?.error?.type === "rate_limit_error";
 
       if (isRateLimitError && attempt < maxRetries) {
         console.log(`    ⚠ Rate limit exceeded. Waiting before retry...`);
@@ -158,18 +171,22 @@ If after searching you find absolutely nothing, return: {"people": []}`;
 
         if (error.headers) {
           // Try to get retry-after header
-          const retryAfter = error.headers.get?.('retry-after') || error.headers['retry-after'];
+          const retryAfter =
+            error.headers.get?.("retry-after") || error.headers["retry-after"];
           if (retryAfter) {
             waitSeconds = parseInt(retryAfter);
           } else {
             // Try to get tokens reset time
-            const tokensReset = error.headers.get?.('anthropic-ratelimit-input-tokens-reset') ||
-                                error.headers['anthropic-ratelimit-input-tokens-reset'];
+            const tokensReset =
+              error.headers.get?.("anthropic-ratelimit-input-tokens-reset") ||
+              error.headers["anthropic-ratelimit-input-tokens-reset"];
             if (tokensReset) {
               // tokensReset is in RFC3339 format, calculate seconds until then
               const resetTime = new Date(tokensReset);
               const now = new Date();
-              waitSeconds = Math.ceil((resetTime.getTime() - now.getTime()) / 1000);
+              waitSeconds = Math.ceil(
+                (resetTime.getTime() - now.getTime()) / 1000,
+              );
             }
           }
         }
@@ -177,23 +194,34 @@ If after searching you find absolutely nothing, return: {"people": []}`;
         // Add 5 second buffer
         waitSeconds = Math.max(waitSeconds + 5, 10);
 
-        console.log(`    ⏳ Waiting ${waitSeconds} seconds for rate limit to reset...`);
-        await new Promise(resolve => setTimeout(resolve, waitSeconds * 1000));
+        console.log(
+          `    ⏳ Waiting ${waitSeconds} seconds for rate limit to reset...`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000));
         continue; // Retry
       }
 
       // If not a rate limit error or max retries exceeded, log and return empty
       if (attempt === maxRetries) {
-        console.error(`    Error calling Anthropic API (max retries exceeded):`, error.message || error);
+        console.error(
+          `    Error calling Anthropic API (max retries exceeded):`,
+          error.message || error,
+        );
       } else {
-        console.error(`    Error calling Anthropic API:`, error.message || error);
+        console.error(
+          `    Error calling Anthropic API:`,
+          error.message || error,
+        );
       }
       return [];
     }
   }
 
   // If we get here, all retries failed
-  console.error(`    All retry attempts failed. Last error:`, lastError?.message || lastError);
+  console.error(
+    `    All retry attempts failed. Last error:`,
+    lastError?.message || lastError,
+  );
   return [];
 }
 
@@ -259,10 +287,15 @@ function parseAIResponse(responseText: string): { people: PersonInfo[] } {
       .map((person: any) => {
         // Clean optional fields: convert "null" strings or null to undefined
         const cleanOptional = (value: any) => {
-          if (!value || value === 'null' || value === 'N/A' || value === 'n/a') {
+          if (
+            !value ||
+            value === "null" ||
+            value === "N/A" ||
+            value === "n/a"
+          ) {
             return undefined;
           }
-          return typeof value === 'string' ? value.trim() : value;
+          return typeof value === "string" ? value.trim() : value;
         };
 
         return {

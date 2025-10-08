@@ -64,6 +64,45 @@ export function selectTargetCompany(
 }
 
 /**
+ * Gets all target companies for a property (Owner and Developer only)
+ * Returns an array to allow searching multiple companies per property
+ *
+ * @param property - Property data object
+ * @returns Array of company information (max 2: Owner + Developer)
+ */
+export function getTargetCompanies(
+  property: PropertyData,
+): SelectedCompany[] {
+  const companies: SelectedCompany[] = [];
+
+  // Add Owner if valid
+  const ownerName = cleanCompanyName(property["Owner Name"]);
+  if (ownerName && isValidCompanyName(ownerName)) {
+    companies.push({
+      companyName: ownerName,
+      source: "Owner",
+    });
+  }
+
+  // Add Developer if valid
+  const developerName = cleanCompanyName(property["Developer Name"]);
+  if (developerName && isValidCompanyName(developerName)) {
+    companies.push({
+      companyName: developerName,
+      source: "Developer",
+    });
+  }
+
+  if (companies.length > 0) {
+    console.log(`  Found ${companies.length} target company(ies): ${companies.map(c => `${c.companyName} (${c.source})`).join(", ")}`);
+  } else {
+    console.log("  No valid companies found for this property");
+  }
+
+  return companies;
+}
+
+/**
  * Cleans company name by removing extra whitespace and common suffixes
  * @param name - Raw company name
  * @returns Cleaned company name

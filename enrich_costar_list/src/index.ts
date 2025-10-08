@@ -4,7 +4,7 @@ import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readXLSXFile, validatePropertyData } from "./fileReader.js";
-import { selectTargetCompany } from "./companySelector.js";
+import { getTargetCompanies } from "./companySelector.js";
 import { findKeyPeople, validatePersonInfo } from "./anthropicService.js";
 import { getContactInfo, delay, enrichEmailWithHunter, verifyEmail } from "./hunterService.js";
 import {
@@ -111,33 +111,43 @@ async function main() {
       continue;
     }
 
-    // Step 2a: Select target company
-    const selectedCompany = selectTargetCompany(property);
-    if (!selectedCompany) {
-      console.log("  Skipping: No valid company found\n");
+    // Step 2a: Get all target companies (Owner + Developer)
+    const targetCompanies = getTargetCompanies(property);
+    if (targetCompanies.length === 0) {
+      console.log("  Skipping: No valid companies found\n");
       enrichedProperties.push({ property: propertySummary, contacts });
       continue;
     }
 
-    // Step 2b: Find key people using AI
-    const people = await findKeyPeople(
-      selectedCompany.companyName,
-      config.anthropicApiKey,
-      config.anthropicModel,
-    );
+    // Step 2b: Process each company
+    for (let companyIndex = 0; companyIndex < targetCompanies.length; companyIndex++) {
+      const selectedCompany = targetCompanies[companyIndex];
 
-    if (people.length === 0) {
-      console.log("  No contacts found by AI\n");
-      enrichedProperties.push({ property: propertySummary, contacts });
-      continue;
-    }
+      console.log(`\n  [${companyIndex + 1}/${targetCompanies.length}] Processing company: ${selectedCompany.companyName} (${selectedCompany.source})`);
 
-    // Step 2c: Get contact info for ALL people found by AI
-    console.log(
-      `  Found ${people.length} potential contact(s), enriching with Hunter.io...`,
-    );
+      // Find key people using AI
+      const people = await findKeyPeople(
+        selectedCompany.companyName,
+        config.anthropicApiKey,
+        config.anthropicModel,
+      );
 
-    for (const person of people) {
+      if (people.length === 0) {
+        console.log("  No contacts found by AI for this company");
+        // Add delay before next company if not the last one
+        if (companyIndex < targetCompanies.length - 1) {
+          console.log(`  ⏳ Waiting 10 seconds before next company...`);
+          await delay(10000);
+        }
+        continue;
+      }
+
+      // Step 2c: Get contact info for ALL people found by AI
+      console.log(
+        `  Found ${people.length} potential contact(s), enriching with Hunter.io...`,
+      );
+
+      for (const person of people) {
       if (!validatePersonInfo(person)) {
         console.log(`    Skipping invalid person: ${person.fullName}`);
         continue;
@@ -240,7 +250,14 @@ async function main() {
       await delay(1000);
     }
 
-    console.log(`  Total contacts added: ${contacts.length}`);
+      // Add delay before next company if not the last one
+      if (companyIndex < targetCompanies.length - 1) {
+        console.log(`  ⏳ Waiting 10 seconds before next company...`);
+        await delay(10000);
+      }
+    }
+
+    console.log(`\n  Total contacts added: ${contacts.length}`);
     console.log(`  Credits used for this property: ${propertyCredits.toFixed(1)}`);
     totalCreditsUsed += propertyCredits;
     console.log(`  Running total credits: ${totalCreditsUsed.toFixed(1)}\n`);

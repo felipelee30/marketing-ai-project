@@ -18,8 +18,9 @@ This script automates the process of enriching real estate property data with co
 
 ### High-Level Flow
 ```
-XLSX Input → Read Properties → Select Target Company → AI Web Search →
-Hunter.io Enrichment → Validate/Enrich Emails → JSON Output
+XLSX Input → Read Properties (with offset) → Get Target Companies (Owner + Developer) →
+Loop Through Companies → AI Web Search (5 searches/company) →
+Hunter.io Enrichment → Validate/Enrich Emails → Aggregate Contacts → JSON Output
 ```
 
 ### Technologies Used
@@ -76,6 +77,7 @@ EnrichedProperty (JSON output)
      inputDir: "input/",
      outputDir: "output/",
      maxRows: 5,                           // Limit for testing
+     rowOffset: 0,                         // Skip first N rows (for pagination)
      anthropicApiKey: "sk-ant-...",
      anthropicModel: "claude-sonnet-4-20250514",
      hunterApiKey: "f2cc...",
@@ -174,39 +176,86 @@ Checks if property has at least one valid company:
 
 ---
 
-#### 3.3 Select Target Company
+#### 3.3 Get Target Companies
 
 **File**: `src/companySelector.ts`
 
-**Priority Order**:
-1. **Owner Name** (highest priority)
-2. **Developer Name**
-3. **Property Manager Name**
-4. **Marketing Company** (inferred from property name)
+**Function**: `getTargetCompanies()` - Returns array of companies to search
+
+**Companies Collected** (not priority order - searches BOTH):
+1. **Owner Name** - If valid
+2. **Developer Name** - If valid
 
 **Logic**:
 ```typescript
-if (ownerName && ownerName !== "N/A" && ownerName.length > 2)
-  return { companyName: ownerName, source: "Owner" }
+const companies = []
 
-else if (developerName && developerName !== "N/A")
-  return { companyName: developerName, source: "Developer" }
+// Add Owner if valid
+if (ownerName && isValidCompanyName(ownerName))
+  companies.push({ companyName: ownerName, source: "Owner" })
 
-else if (propertyManagerName && propertyManagerName !== "N/A")
-  return { companyName: propertyManagerName, source: "Property Manager" }
+// Add Developer if valid
+if (developerName && isValidCompanyName(developerName))
+  companies.push({ companyName: developerName, source: "Developer" })
 
-else
-  return { companyName: inferredFromName, source: "Marketing (Inferred)" }
+return companies  // Returns 0-2 companies
 ```
 
-**Why this order?**
-- Owners make final decisions
-- Developers handle new construction marketing
-- Property Managers handle day-to-day operations
+**Company Name Validation**:
+- Uses word boundary matching to avoid false positives
+- Example: "3w management" is valid (doesn't match "na" pattern inside "management")
+- Rejects: "N/A", "Unknown", "TBD", "None", "Not Available", etc.
+- Minimum length: 2 characters
+
+**Why search both?**
+- Owners make final decisions and handle property marketing
+- Developers handle new construction marketing and leasing
+- Searching both maximizes contact discovery (~2x contacts per property)
 
 ---
 
-#### 3.4 Find Key People with Claude AI
+#### 3.4 Process Each Company (Loop)
+
+**File**: `src/index.ts` (lines 123-258)
+
+**NEW**: The script now loops through EACH company returned by `getTargetCompanies()`:
+
+```typescript
+const targetCompanies = getTargetCompanies(property)  // Returns 0-2 companies
+
+for (let companyIndex = 0; companyIndex < targetCompanies.length; companyIndex++) {
+  const selectedCompany = targetCompanies[companyIndex]
+
+  // Find key people for THIS company
+  const people = await findKeyPeople(...)
+
+  // Enrich contacts for THIS company
+  for (const person of people) {
+    // ... enrichment logic ...
+    contacts.push(contact)  // All contacts go into same array
+  }
+
+  // Delay before next company (if not last)
+  if (companyIndex < targetCompanies.length - 1) {
+    await delay(10000)  // 10 seconds between companies
+  }
+}
+
+// Final contacts array contains contacts from ALL companies
+enrichedProperties.push({ property, contacts })
+```
+
+**Key Points**:
+- If property has Owner + Developer: searches BOTH (2 AI calls, 2x credits)
+- If property has only one: searches just that one (1 AI call)
+- All contacts aggregated into single array per property
+- Each contact's `companySource` field shows "Owner" or "Developer"
+- 10-second delay between companies (within same property)
+- 60-second delay between properties (for Anthropic rate limits)
+
+---
+
+#### 3.5 Find Key People with Claude AI
 
 **File**: `src/anthropicService.ts` (lines 11-198)
 
@@ -233,22 +282,34 @@ for (let attempt = 1; attempt <= 3; attempt++) {
 The prompt instructs Claude to:
 
 1. **Search the web** for the company
-2. **Find 1-3 senior decision-makers** in specific roles:
+2. **Find up to 5 senior decision-makers** in specific roles (priority order):
    - Head of Marketing
    - VP of Marketing
-   - Marketing Manager/Director
-   - Property Manager/Director
+   - Marketing Manager
+   - Marketing Director
+   - Property Manager
+   - Property Director
    - Business Director
    - Sales Director
-   - Head of Sales/Business Development
+   - Head of Sales
+   - Head of Business Development
+   - Designated Broker
+   - Director of Development
    - Founder/CEO
 
 3. **Search for contact info**:
    - Email addresses
-   - Phone numbers
+   - **Phone numbers (MOBILE/CELL PREFERRED over office numbers)**
    - LinkedIn profile URLs
 
-4. **Return structured JSON**:
+4. **Phone number requirements** (NEW):
+   - PRIORITIZE mobile/cell phone numbers
+   - Look for direct lines, personal numbers
+   - AVOID main office switchboard or reception desk phones
+   - Search LinkedIn "Contact Info", personal websites, business cards
+   - If only office number available, include it (better than nothing)
+
+5. **Return structured JSON**:
    ```json
    {
      "people": [
@@ -268,19 +329,19 @@ The prompt instructs Claude to:
 ```typescript
 anthropic.messages.create({
   model: "claude-sonnet-4-20250514",
-  max_tokens: 2048,
+  max_tokens: 4096,  // Increased for larger responses with more contacts
   messages: [{ role: "user", content: prompt }],
   tools: [
     {
       type: "web_search_20250305",
       name: "web_search",
-      max_uses: 3  // Up to 3 web searches per company
+      max_uses: 5  // Up to 5 web searches per company (increased from 3)
     }
   ]
 })
 ```
 
-**Token Usage**: ~7,000-10,000 input tokens per request (including web search results)
+**Token Usage**: ~7,000-12,000 input tokens per request (including web search results)
 
 ##### 3.4.4 Response Processing
 
@@ -765,6 +826,7 @@ interface EnrichmentConfig {
   inputDir: string
   outputDir: string
   maxRows: number
+  rowOffset: number                  // Skip first N rows before reading
   anthropicApiKey: string
   anthropicModel: string
   hunterApiKey: string
@@ -777,18 +839,39 @@ interface EnrichmentConfig {
 
 ### companySelector.ts
 
-**Single Function**: `selectTargetCompany(property: PropertyData): SelectedCompany | null`
+**Main Function**: `getTargetCompanies(property: PropertyData): SelectedCompany[]`
 
-**Priority Logic**:
-1. Owner Name (if valid)
-2. Developer Name (if valid)
-3. Property Manager Name (if valid)
-4. Inferred from property name (last resort)
+**Returns**: Array of companies to search (max 2: Owner + Developer)
 
-**Validation Rules**:
-- Not "N/A" or "Unknown"
-- Length > 2 characters
+**Collection Logic**:
+1. Add Owner Name (if valid)
+2. Add Developer Name (if valid)
+
+**Validation Function**: `isValidCompanyName(name: string): boolean`
+- Uses word boundary regex matching (e.g., `/\bna\b/` not `/na/`)
+- Prevents false positives like "management" matching "na" pattern
+- Rejects: "N/A", "Unknown", "TBD", "None", "Not Available", "Not Disclosed", "Confidential", "Private"
+- Minimum length: 2 characters
 - Not empty/null
+
+**Legacy Function**: `selectTargetCompany()` - Still available for backward compatibility but not used in main flow
+
+**Company Name Validation Details**:
+
+The validation uses word boundary regex matching to avoid false positives:
+
+```typescript
+// Example: Checking if "3w management" contains "na"
+const escapedPattern = "na".replace(/[.*+?^${}()|[\]\\]/g, '\\$&')  // Escape regex chars
+const regex = new RegExp(`\\b${escapedPattern}\\b`, 'i')             // Word boundaries
+regex.test("3w management")  // false (na is inside "management", not a word)
+regex.test("NA Properties")   // true (NA is a standalone word)
+```
+
+**Why this matters**:
+- Before: "3w management" was rejected (substring "na" matched inside "ma**na**gement")
+- After: "3w management" is accepted (word boundary prevents false match)
+- Still rejects: "N/A", "NA Properties", "none", "unknown", etc.
 
 ---
 
@@ -796,13 +879,15 @@ interface EnrichmentConfig {
 
 **Functions**:
 
-1. **`readXLSXFile(inputDir, maxRows)`**
+1. **`readXLSXFile(inputDir, maxRows, offset)`**
    - Finds first .xlsx file in directory
    - Reads with ExcelJS
    - Skips first empty column
    - Parses headers
+   - **Skips first `offset` data rows (for pagination)**
    - Maps rows to PropertyData objects
-   - Limits to maxRows
+   - Limits to maxRows after offset
+   - **Example**: `maxRows=10, offset=5` reads rows 7-16 (skips first 5, then reads 10)
 
 2. **`validatePropertyData(property)`**
    - Checks for at least one valid company name
@@ -924,7 +1009,7 @@ All Hunter.io functions return this to track credits.
 ```typescript
 {
   model: "claude-sonnet-4-20250514",
-  max_tokens: 2048,
+  max_tokens: 4096,  // Increased for more contacts
   messages: [
     { role: "user", content: "..." }
   ],
@@ -932,7 +1017,7 @@ All Hunter.io functions return this to track credits.
     {
       type: "web_search_20250305",
       name: "web_search",
-      max_uses: 3
+      max_uses: 5  // Increased from 3
     }
   ]
 }
@@ -1133,6 +1218,8 @@ Estimated per property:
 
 ### Hunter.io Credit Scenarios
 
+**IMPORTANT**: With the new multi-company search (Owner + Developer), expect roughly **2x the credits** per property compared to the old single-company approach.
+
 #### Scenario 1: Both Features Disabled (Default)
 ```
 ENABLE_EMAIL_VALIDATION=false
@@ -1142,7 +1229,8 @@ ENABLE_EMAIL_ENRICHMENT=false
 **If Claude finds email**: 0 credits
 **If Claude doesn't find email**: 2 credits (Domain Search + Email Finder)
 
-**Average**: ~1 credit per contact
+**Average per contact**: ~1 credit
+**Average per property** (with 2 companies, ~8 contacts): ~8 credits
 
 ---
 
@@ -1156,7 +1244,8 @@ ENABLE_EMAIL_ENRICHMENT=false
 **If Claude finds invalid email**: 2.5 credits (Validation + Domain Search + Email Finder)
 **If Claude doesn't find email**: 2 credits (Domain Search + Email Finder)
 
-**Average**: ~1.5 credits per contact
+**Average per contact**: ~1.5 credits
+**Average per property** (with 2 companies, ~8 contacts): ~12 credits
 
 ---
 
@@ -1169,7 +1258,8 @@ ENABLE_EMAIL_ENRICHMENT=true
 **If Claude finds email**: 1 credit (Enrichment)
 **If Claude doesn't find email**: 3 credits (Domain Search + Email Finder + Enrichment)
 
-**Average**: ~2 credits per contact
+**Average per contact**: ~2 credits
+**Average per property** (with 2 companies, ~8 contacts): ~16 credits
 
 ---
 
@@ -1183,15 +1273,17 @@ ENABLE_EMAIL_ENRICHMENT=true
 **If Claude finds invalid email**: 3.5 credits (Validation + Domain Search + Email Finder + Enrichment)
 **If Claude doesn't find email**: 3 credits (Domain Search + Email Finder + Enrichment)
 
-**Average**: ~2.5 credits per contact
+**Average per contact**: ~2.5 credits
+**Average per property** (with 2 companies, ~8 contacts): ~20 credits
 
 ---
 
-### Real-World Example (From Test Run)
+### Real-World Example (From OLD Single-Company Test Run)
 
-**Configuration**:
+**Configuration** (OLD - single company approach):
 - MAX_ROWS=5
 - Both features enabled
+- Searching only ONE company per property
 
 **Results**:
 - Properties: 5
@@ -1207,6 +1299,8 @@ ENABLE_EMAIL_ENRICHMENT=true
 - Property 3 (3 contacts, 1 Claude email): 4.0 credits
 - Property 4 (1 contact, Claude email): 0.5 credits
 - Property 5 (0 contacts, rate limited): 0 credits
+
+**NOTE**: With the NEW multi-company approach (Owner + Developer), expect roughly **2x these numbers** (5-6 credits per property on average, 16-20 contacts total for 5 properties).
 
 ---
 
@@ -1315,6 +1409,7 @@ ENABLE_EMAIL_ENRICHMENT=false    # Get LinkedIn/phone from Hunter (1 credit)
 # Optional - Debug & Testing
 DEBUG_MODE=false                 # Verbose logging
 MAX_ROWS=5                       # Limit rows for testing
+ROW_OFFSET=0                     # Skip first N rows (0 = start from first data row)
 ```
 
 ---
@@ -1322,14 +1417,20 @@ MAX_ROWS=5                       # Limit rows for testing
 ### Runtime Behavior
 
 **Rate Limiting**:
+- 10 seconds between companies (within same property)
 - 60 seconds between properties
 - 1 second between Hunter.io calls
 - Automatic retry on Anthropic rate limits
 
 **Web Search**:
-- Up to 3 searches per company
-- Searches company website, LinkedIn, news articles
-- Consumes ~7,000-10,000 tokens per request
+- Up to 5 searches per company (increased from 3)
+- Searches company website, LinkedIn, news articles, directories
+- Consumes ~7,000-12,000 tokens per request
+
+**Multi-Company Processing**:
+- Searches both Owner AND Developer companies (if both valid)
+- Aggregates all contacts into single array per property
+- Each contact tagged with `companySource` ("Owner" or "Developer")
 
 **Validation**:
 - Rejects placeholder names ("John Doe", "Unknown")
@@ -1388,36 +1489,49 @@ Location: `output/` directory
 
 ### Timing (5 Properties)
 
-- Property 1: ~25 seconds (Claude + Hunter.io calls)
-- Delay: 60 seconds
-- Property 2: ~25 seconds
-- Delay: 60 seconds
-- Property 3: ~25 seconds
-- Delay: 60 seconds
-- Property 4: ~25 seconds
-- Delay: 60 seconds
-- Property 5: ~25 seconds
+**WITH multi-company search (Owner + Developer)**:
 
-**Total**: ~5.5 minutes for 5 properties
+- Property 1 Company 1 (Owner): ~25 seconds (Claude + Hunter.io calls)
+- Delay: 10 seconds
+- Property 1 Company 2 (Developer): ~25 seconds
+- Delay: 60 seconds (between properties)
+- Property 2: ~60 seconds (2 companies @ 25s each + 10s delay)
+- Delay: 60 seconds
+- ... (repeat)
+
+**Per Property** (assuming 2 companies each):
+- Company processing: ~50-60 seconds (2 companies × 25-30s each)
+- Inter-company delay: 10 seconds
+- Inter-property delay: 60 seconds
+- **Total per property**: ~120-130 seconds (~2 minutes)
+
+**Total for 5 properties**: ~10-11 minutes
 
 **Extrapolation**:
-- 100 properties: ~110 minutes (~2 hours)
-- 1000 properties: ~1100 minutes (~18 hours)
+- 100 properties: ~200-220 minutes (~3.5-4 hours)
+- 1000 properties: ~2000-2200 minutes (~33-37 hours)
+
+**Note**: If properties have only 1 company (not 2), timing will be faster (~1 minute per property)
 
 ---
 
 ### Token Usage (Anthropic)
 
-Per property with web search:
-- Input: ~7,000-10,000 tokens
-- Output: ~300-500 tokens
+Per COMPANY with web search (5 searches max):
+- Input: ~7,000-12,000 tokens
+- Output: ~400-600 tokens (increased with more contacts)
+
+Per PROPERTY with 2 companies:
+- Input: ~14,000-24,000 tokens
+- Output: ~800-1200 tokens
 
 Per minute limit: 30,000 input tokens
 
-**Why 60 second delay?**
-- Max 3 properties per minute (3 × 10,000 = 30,000)
-- 60 seconds ensures we stay under limit
-- Even if one request spikes to 15,000 tokens
+**Why 60 second delay between properties?**
+- With 2 companies per property, we use ~14,000-24,000 tokens
+- This can hit rate limits with back-to-back properties
+- 60 seconds ensures we stay safely under the 30,000/minute limit
+- Even if requests spike to 12,000 tokens per company
 
 ---
 
@@ -1449,10 +1563,13 @@ Error calling Anthropic API: RateLimitError: 429
 - Web search results very large
 
 **Solutions**:
-1. Increase delay to 90 seconds
-2. Reduce `max_uses` for web search from 3 to 2
-3. Use faster model (Haiku instead of Sonnet)
-4. Upgrade Anthropic plan for higher limits
+1. Increase delay to 90 or 120 seconds
+2. Reduce `max_uses` for web search from 5 to 3 or 2
+3. Reduce `max_tokens` from 4096 to 2048
+4. Reduce contact target from "up to 5" to "up to 3"
+5. Use faster model (Haiku instead of Sonnet)
+6. Disable multi-company search (modify code to use only Owner)
+7. Upgrade Anthropic plan for higher limits
 
 **Automatic Handling**:
 - Script will wait for rate limit reset
@@ -1594,14 +1711,22 @@ No email found for Joe Ferguson
 
 This script orchestrates a complex multi-step process:
 
-1. **Read** property data from XLSX
-2. **Select** the most relevant company per property
-3. **Search** the web with Claude AI to find key people
-4. **Enrich** contact data with Hunter.io APIs
-5. **Validate** emails for accuracy
-6. **Track** costs and credit usage
-7. **Output** structured JSON data
+1. **Read** property data from XLSX (with optional row offset for pagination)
+2. **Collect** multiple target companies per property (Owner + Developer)
+3. **Loop** through each company separately
+4. **Search** the web with Claude AI to find up to 5 key people per company (5 web searches each)
+5. **Enrich** contact data with Hunter.io APIs
+6. **Validate** emails for accuracy
+7. **Aggregate** contacts from all companies into single array
+8. **Track** costs and credit usage (2x due to multi-company search)
+9. **Output** structured JSON data
 
-The hybrid approach (Claude + Hunter.io) maximizes data quality while minimizing costs. Claude's web search finds people and roles that Hunter.io might miss, while Hunter.io provides validated contact information that Claude can't guarantee.
+The hybrid approach (Claude + Hunter.io) maximizes data quality while managing costs. Claude's web search with 5 searches per company finds people and roles that Hunter.io might miss, while Hunter.io provides validated contact information that Claude can't guarantee.
 
-The retry logic and rate limiting ensure reliability even with API limits, and the modular architecture makes it easy to add new features or swap out components.
+The multi-company search approach (Owner + Developer) significantly increases contact discovery at the cost of roughly 2x API usage and processing time. The retry logic and rate limiting ensure reliability even with API limits, and the modular architecture makes it easy to add new features or swap out components.
+
+**Key Trade-offs**:
+- More contacts per property (5-10 vs 2-3)
+- Higher costs (~2x for both Claude and Hunter.io)
+- Longer processing time (~2 minutes per property vs ~1 minute)
+- Better phone number quality (mobile/cell prioritized over office)

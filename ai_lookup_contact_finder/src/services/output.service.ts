@@ -99,7 +99,7 @@ export class OutputService {
       textOutput += `${result.propertyName}\n\n`;
 
       if (result.owner) {
-        textOutput += `==== ${result.owner.companyName} ===\n`;
+        textOutput += `==== ${result.owner.companyName} ====\n`;
         result.owner.contacts.forEach((contact) => {
           textOutput += `${this.formatContactLine(contact)}\n`;
         });
@@ -107,7 +107,7 @@ export class OutputService {
       }
 
       if (result.developer) {
-        textOutput += `${result.developer.companyName}\n`;
+        textOutput += `==== ${result.developer.companyName} ====\n`;
         result.developer.contacts.forEach((contact) => {
           textOutput += `${this.formatContactLine(contact)}\n`;
         });

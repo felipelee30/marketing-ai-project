@@ -52,7 +52,7 @@ async function main() {
       debugMode: config.debugMode,
     });
 
-    inputFile = path.join(config.inputDir, "100_ai_lookup.xlsx");
+    inputFile = path.join(config.inputDir, "111_ai_lookup.xlsx");
     logger.info(`Reading file: ${inputFile}`);
 
     const data = xlsxReader.readRows(
